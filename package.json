@@ -15,6 +15,8 @@
     "lint:fix": "eslint src --fix",
     "lint:all": "eslint .",
     "lint:all:fix": "eslint . --fix",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "format": "prettier --write \"src/**/*.ts\"",
     "format:check": "prettier --check \"src/**/*.ts\"",
     "db:generate": "doppler run -- prisma generate",
@@ -91,6 +93,7 @@
     "prettier-plugin-prisma": "^5.0.0",
     "prisma": "^7.8.0",
     "tsx": "^4.21.0",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "vitest": "^3.2.4"
   }
 }
