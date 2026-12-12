@@ -8,7 +8,7 @@ import { AppError } from '../errors/app-error.js';
 import type { SocialProvider } from '../generated/prisma/enums.js';
 import * as userRepository from '../repositories/auth.repository.js';
 import type { JwtPayload, KakaoToken, KakaoUser } from '../types/auth.types.js';
-import { compareData, hashData } from '../utils/crypto.util.js';
+import { compareToken, hashToken } from '../utils/crypto.util.js';
 
 const isValidProvider = (p: string): p is SocialProvider => {
   return ['KAKAO', 'GOOGLE'].includes(p);
@@ -148,9 +148,11 @@ const generateTokens = (userId: string) => {
     issuer: 'travel-tick',
   });
 
+  // jti: 같은 초에 발급해도 토큰마다 달라지도록 고유 ID를 넣는다 (회전·재사용 감지용)
   const refreshToken = jwt.sign({ sub: userId }, refreshTokenSecret, {
     expiresIn: '14d',
     issuer: 'travel-tick',
+    jwtid: crypto.randomUUID(),
   });
 
   return { accessToken, refreshToken };
@@ -177,7 +179,7 @@ export const loginWithSocial = async (providerName: string, code: string) => {
   const { accessToken, refreshToken } = generateTokens(user.id);
 
   // 갱신 토큰 해싱
-  const hashedRefreshToken = await hashData(refreshToken);
+  const hashedRefreshToken = hashToken(refreshToken);
 
   // 갱신 토큰 DB 저장
   await userRepository.updateRefreshToken(user.id, hashedRefreshToken);
@@ -216,7 +218,7 @@ export const refreshAccessToken = async (refreshToken: string) => {
       );
     }
 
-    const isMatch = await compareData(refreshToken, user.refreshToken);
+    const isMatch = compareToken(refreshToken, user.refreshToken);
     if (!isMatch) {
       await userRepository.deleteRefreshToken(user.id);
 
@@ -231,7 +233,8 @@ export const refreshAccessToken = async (refreshToken: string) => {
     const { accessToken: newAccessToken, refreshToken: newRefreshToken } =
       generateTokens(userId);
 
-    await userRepository.updateRefreshToken(userId, newRefreshToken);
+    // 회전한 새 토큰도 로그인 때와 같이 해시로 저장한다 (평문 저장 시 다음 갱신의 비교가 실패)
+    await userRepository.updateRefreshToken(userId, hashToken(newRefreshToken));
 
     return {
       accessToken: newAccessToken,
