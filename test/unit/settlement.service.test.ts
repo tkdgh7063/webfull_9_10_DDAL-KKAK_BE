@@ -9,6 +9,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as settlementRepository from '../../src/repositories/settlement.repository.js';
 import { calculateSettlement } from '../../src/services/settlement.service.js';
+import {
+  type Balance,
+  calculateRemittances,
+  MAX_EXACT_PARTICIPANTS,
+  type Remittance,
+} from '../../src/utils/settlement.util.js';
 
 vi.mock('../../src/repositories/settlement.repository.js', () => ({
   getSettlementData: vi.fn(),
@@ -120,11 +126,11 @@ describe('calculateSettlement', () => {
     expect(balanceAfter(result)).toEqual([0, 0, 0]);
   });
 
-  it('[한계] 정렬 없는 그리디라 최소 송금 횟수를 보장하지 않는다', async () => {
+  it('합이 0인 그룹을 찾아 최소 송금 횟수로 정산한다', async () => {
     /*
      * 순정산액 A +6만, B +4만, C −4만, D −6만.
-     * 최소 해는 C→B 4만, D→A 6만의 2건이지만, 현재 알고리즘은 입력 순서대로
-     * 짝지어 C→A, D→A, D→B 3건을 만든다. 이력서에 "최소 송금"이라고 쓰지 않는 근거.
+     * 이전 알고리즘은 입력 순서대로 짝지어 C→A, D→A, D→B 3건을 만들었다.
+     * {B, C}, {A, D}가 각각 합 0인 그룹이므로 최소는 2건이다.
      */
     mockTrip([
       { id: 'A', paid: ['60000'], shares: [] },
@@ -138,10 +144,101 @@ describe('calculateSettlement', () => {
     expect(
       result.remittances.map(r => [r.sender.id, r.receiver.id, r.amount]),
     ).toEqual([
-      ['C', 'A', 40000],
-      ['D', 'A', 20000],
-      ['D', 'B', 40000],
+      ['D', 'A', 60000],
+      ['C', 'B', 40000],
     ]);
     expect(balanceAfter(result)).toEqual([0, 0, 0, 0]);
+  });
+});
+
+describe('calculateRemittances', () => {
+  // 작은 정수 난수 (시드 고정)
+  function rng(seed: number) {
+    return () => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31;
+
+      return seed / 2 ** 31;
+    };
+  }
+
+  // 무작위 순정산액 (합이 0이 되도록 마지막 사람이 나머지를 떠안는다)
+  function randomBalances(n: number, next: () => number): Balance[] {
+    const cents = Array.from(
+      { length: n - 1 },
+      () => (Math.floor(next() * 11) - 5) * 1000000,
+    );
+    cents.push(-cents.reduce((a, b) => a + b, 0));
+
+    return cents.map((c, i) => ({ id: `P${i}`, name: `P${i}`, cents: c }));
+  }
+
+  // 정답 확인용: 모든 부분집합을 직접 나눠 보며 합 0 그룹의 최대 개수를 구한다
+  function bruteForceMin(cents: number[]): number {
+    const values = cents.filter(c => c !== 0);
+    const best = (rest: number[]): number => {
+      if (rest.length === 0) {
+        return 0;
+      }
+      const [first, ...others] = rest as [number, ...number[]];
+      let max = 0;
+      for (let mask = 0; mask < 1 << others.length; mask++) {
+        const pick = others.filter((_, i) => mask & (1 << i));
+        if (pick.reduce((a, b) => a + b, first) === 0) {
+          const left = others.filter((_, i) => !(mask & (1 << i)));
+          max = Math.max(max, 1 + best(left));
+        }
+      }
+
+      return max;
+    };
+
+    return values.length - best(values);
+  }
+
+  function balanceOf(balances: Balance[], remittances: Remittance[]) {
+    const left = new Map(balances.map(b => [b.id, b.cents]));
+    for (const r of remittances) {
+      left.set(
+        r.sender.id,
+        left.get(r.sender.id)! + Math.round(r.amount * 100),
+      );
+      left.set(
+        r.receiver.id,
+        left.get(r.receiver.id)! - Math.round(r.amount * 100),
+      );
+    }
+
+    return [...left.values()];
+  }
+
+  it('무작위 500건에서 완전 탐색과 같은 최소 송금 횟수를 내고, 모두 0으로 정산된다', () => {
+    const next = rng(42);
+    for (let t = 0; t < 500; t++) {
+      const balances = randomBalances(2 + Math.floor(next() * 7), next);
+      const remittances = calculateRemittances(balances);
+
+      expect(remittances).toHaveLength(
+        bruteForceMin(balances.map(b => b.cents)),
+      );
+      expect(balanceOf(balances, remittances).every(c => c === 0)).toBe(true);
+      expect(remittances.every(r => r.amount > 0)).toBe(true);
+    }
+  });
+
+  it(`0이 아닌 인원이 ${MAX_EXACT_PARTICIPANTS}명을 넘으면 그리디로 계산해 N−1건 이하로 정산한다`, () => {
+    const n = MAX_EXACT_PARTICIPANTS + 5;
+    const balances = randomBalances(n, rng(7)).map((b, i) => ({
+      ...b,
+      cents: i < n - 1 ? (i % 2 === 0 ? 100 : -100) * (i + 1) : 0,
+    }));
+    balances[n - 1]!.cents = -balances.reduce((a, b) => a + b.cents, 0);
+
+    const start = performance.now();
+    const remittances = calculateRemittances(balances);
+    const elapsed = performance.now() - start;
+
+    expect(remittances.length).toBeLessThanOrEqual(n - 1);
+    expect(balanceOf(balances, remittances).every(c => c === 0)).toBe(true);
+    expect(elapsed).toBeLessThan(50);
   });
 });

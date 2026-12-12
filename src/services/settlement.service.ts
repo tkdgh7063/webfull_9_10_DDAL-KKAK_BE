@@ -4,6 +4,7 @@ import { StatusCodes } from 'http-status-codes';
 import { AppError } from '../errors/app-error.js';
 import * as settlementRepository from '../repositories/settlement.repository.js';
 import * as userRepository from '../repositories/users.repository.js';
+import { calculateRemittances } from '../utils/settlement.util.js';
 
 export const calculateSettlement = async (tripId: string) => {
   const trip = await settlementRepository.getSettlementData(tripId);
@@ -18,6 +19,12 @@ export const calculateSettlement = async (tripId: string) => {
 
   let totalAmountKrw = new Decimal(0);
 
+  const netAmounts: {
+    participantId: string;
+    name: string;
+    netAmount: Decimal;
+  }[] = [];
+
   // 참가자별 요약 데이터 생성
   const settlementSummary = trip.participants.map(p => {
     const totalPaidKrw = p.expenses.reduce(
@@ -31,6 +38,7 @@ export const calculateSettlement = async (tripId: string) => {
     const netAmount = totalPaidKrw.minus(totalShareKrw);
 
     totalAmountKrw = totalAmountKrw.plus(totalPaidKrw);
+    netAmounts.push({ participantId: p.id, name: p.name, netAmount });
 
     return {
       participantId: p.id,
@@ -41,47 +49,14 @@ export const calculateSettlement = async (tripId: string) => {
     };
   });
 
-  // 송금 계산 알고리즘
-  const remittances = [];
-  const debtors = settlementSummary
-    .filter(s => s.netAmount < 0)
-    .map(s => ({ ...s, netAmount: Math.abs(s.netAmount) }));
-  const creditors = settlementSummary
-    .filter(s => s.netAmount > 0)
-    .map(s => ({ ...s }));
-
-  let dIdx = 0;
-  let cIdx = 0;
-
-  while (dIdx < debtors.length && cIdx < creditors.length) {
-    const debtor = debtors[dIdx];
-    const creditor = creditors[cIdx];
-
-    if (!debtor || !creditor) {
-      break;
-    }
-
-    const amount = Math.min(debtor.netAmount, creditor.netAmount);
-
-    if (amount > 0) {
-      remittances.push({
-        sender: { id: debtor.participantId, name: debtor.name },
-        receiver: { id: creditor.participantId, name: creditor.name },
-        amount: Number(amount.toFixed(2)),
-      });
-    }
-
-    debtor.netAmount -= amount;
-    creditor.netAmount -= amount;
-
-    if (debtor.netAmount <= 0) {
-      dIdx++;
-    }
-
-    if (creditor.netAmount <= 0) {
-      cIdx++;
-    }
-  }
+  // 송금 계산: 정확한 최소 송금 (인원이 많으면 그리디로 대체)
+  const remittances = calculateRemittances(
+    netAmounts.map(({ participantId, name, netAmount }) => ({
+      id: participantId,
+      name,
+      cents: netAmount.times(100).round().toNumber(),
+    })),
+  );
 
   return {
     tripId: trip.id,
