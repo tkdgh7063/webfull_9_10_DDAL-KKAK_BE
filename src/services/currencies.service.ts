@@ -7,6 +7,38 @@ import * as exchangeRateRepository from '../repositories/currencies.repository.j
 
 const PROVIDER_NAME = 'ExchangeRate-API';
 
+/*
+ * 기준 통화별로 진행 중인 외부 환율 갱신 작업.
+ *
+ * 데이터가 오래된 순간(스케줄러가 못 돈 뒤, KRW 외 기준 통화의 그날 첫 요청)에 요청이 몰리면
+ * 요청마다 외부 API 를 부르고 같은 스냅샷을 여러 벌 저장했다(동시 20건 → 외부 호출 20회).
+ * Node.js 는 한 프로세스 안에서 JS 를 싱글 스레드로 실행하므로, 갱신 Promise 를 Map 에 두고
+ * 같은 기준 통화의 동시 요청이 그 Promise 하나를 함께 기다리게 하면(single-flight) 잠금 없이
+ * 외부 호출을 1회로 줄일 수 있다. 인스턴스가 여러 대가 되면 Redis·DB advisory lock 이 필요하다.
+ */
+const inFlightRefresh = new Map<string, Promise<void>>();
+
+const refreshRates = (baseCode: string): Promise<void> => {
+  const running = inFlightRefresh.get(baseCode);
+  if (running !== undefined) {
+    return running;
+  }
+
+  const task = (async () => {
+    const externalData = await exchangeApiService.fetchLatestRates(baseCode);
+    await exchangeRateRepository.createManyRates(
+      baseCode,
+      externalData.rates,
+      PROVIDER_NAME,
+    );
+  })().finally(() => {
+    inFlightRefresh.delete(baseCode);
+  });
+
+  inFlightRefresh.set(baseCode, task);
+  return task;
+};
+
 export const getExchangeRates = async (base: string, quoteCodes: string[]) => {
   const baseCode = base.toUpperCase();
   if (!isSupportedCurrency(baseCode)) {
@@ -39,18 +71,19 @@ export const getExchangeRates = async (base: string, quoteCodes: string[]) => {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
-  const isMissing = rates.length < quoteCodes.length;
+  /*
+   * 통화를 지정하지 않은 전체 조회는 저장된 값이 하나도 없을 때 갱신한다
+   * (이전에는 rates.length < 0 이 되어 KRW 외 기준 통화의 첫 전체 조회가 갱신 없이 404 였다)
+   */
+  const isMissing =
+    quoteCodes.length > 0
+      ? rates.length < quoteCodes.length
+      : rates.length === 0;
   const isStale = rates.some(r => r.fetchedAt < today);
 
   if (isMissing || isStale) {
     try {
-      const externalData = await exchangeApiService.fetchLatestRates(baseCode);
-
-      await exchangeRateRepository.createManyRates(
-        baseCode,
-        externalData.rates,
-        PROVIDER_NAME,
-      );
+      await refreshRates(baseCode);
 
       rates = await exchangeRateRepository.findLatestRates(
         baseCode,
@@ -112,13 +145,7 @@ export const updateAllRates = async () => {
   console.log(`${new Date().toISOString()} 정기 환율 업데이트 시작...`);
 
   try {
-    const externalData = await exchangeApiService.fetchLatestRates(baseCode);
-
-    await exchangeRateRepository.createManyRates(
-      baseCode,
-      externalData.rates,
-      PROVIDER_NAME,
-    );
+    await refreshRates(baseCode);
 
     console.log(`${new Date().toISOString()} 정기 환율 업데이트 완료!!!`);
   } catch (err) {
