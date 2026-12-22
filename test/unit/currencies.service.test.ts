@@ -1,5 +1,5 @@
 /*
- * 환율 조회 서비스의 외부 갱신 single-flight 단위 테스트.
+ * 환율 조회 서비스의 응답 환율 방향, 외부 갱신 single-flight 단위 테스트.
  *
  * DB(currencies.repository)는 메모리 저장소로, 외부 API(exchangeApi)는 호출 횟수를 세는
  * 모킹으로 바꿔, 데이터가 오래된 순간 동시 요청이 몰려도 외부 호출이 1회만 나가는지 검증한다.
@@ -110,6 +110,43 @@ beforeEach(() => {
   ];
 });
 
+describe('getExchangeRates 응답 환율 방향', () => {
+  // 제공처가 주는 방향 그대로 저장된 값 (1 KRW = n 외화)
+  const store = (rates: Record<string, number>) => {
+    latest = Object.entries(rates).map(([quoteCode, rate]) => ({
+      id: `today-${quoteCode}`,
+      baseCode: 'KRW',
+      quoteCode,
+      rate,
+      provider: 'ExchangeRate-API',
+      fetchedAt: new Date(),
+      expiresAt: null,
+    }));
+  };
+  const rateOf = async (quoteCode: string) =>
+    (await getExchangeRates('KRW', [quoteCode])).rates[0]!.rate;
+
+  it('외화 1단위가 원화로 얼마인지 응답해, 금액에 곱하면 원화가 된다', async () => {
+    store({ USD: 0.00075, JPY: 0.121191 });
+
+    expect(Math.round(100 * (await rateOf('USD')))).toBe(133333);
+    expect(Math.round(10000 * (await rateOf('JPY')))).toBe(82514);
+  });
+
+  it('1원보다 가치가 작은 통화도 같은 방향으로 응답한다', async () => {
+    store({ VND: 19.545953 });
+
+    expect(await rateOf('VND')).toBe(0.051161);
+  });
+
+  it('외부 갱신이 실패해 이전 값으로 응답할 때도 방향이 같다', async () => {
+    fetchMock.mockRejectedValue(new Error('quota exceeded'));
+
+    // beforeEach 가 넣어 둔 어제 값: 1 KRW = 0.0007 USD
+    expect(await rateOf('USD')).toBe(1428.571429);
+  });
+});
+
 describe('getExchangeRates 외부 갱신 single-flight', () => {
   it('데이터가 오래된 상태에서 동시 요청 20건이 와도 외부 호출과 저장은 1회다', async () => {
     const api = deferredFetch();
@@ -125,7 +162,7 @@ describe('getExchangeRates 외부 갱신 single-flight', () => {
     expect(createManyMock).toHaveBeenCalledTimes(1);
     for (const res of results) {
       expect(res.rates).toHaveLength(1);
-      expect(res.rates[0].rate).toBe(0.00072);
+      expect(res.rates[0].rate).toBe(1388.888889); // 1 / 0.00072
     }
   });
 
