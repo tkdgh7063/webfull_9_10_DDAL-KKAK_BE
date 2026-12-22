@@ -6,7 +6,7 @@ import * as settlementRepository from '../repositories/settlement.repository.js'
 import * as userRepository from '../repositories/users.repository.js';
 import { calculateRemittances } from '../utils/settlement.util.js';
 
-export const calculateSettlement = async (tripId: string) => {
+export const calculateSettlement = async (tripId: string, userId: string) => {
   const trip = await settlementRepository.getSettlementData(tripId);
   if (!trip) {
     throw new AppError(
@@ -14,6 +14,16 @@ export const calculateSettlement = async (tripId: string) => {
       'TRIP_NOT_FOUND',
       '존재하지 않는 여행입니다.',
       `tripId(${tripId})에 해당하는 정보를 찾을 수 없습니다.`,
+    );
+  }
+
+  // 참가자(Participant)는 이름만 있고 사용자 계정과 연결되지 않아, 여행 생성자인지로 확인한다
+  if (trip.ownerUserId !== userId) {
+    throw new AppError(
+      StatusCodes.FORBIDDEN,
+      'FORBIDDEN_ACCESS',
+      '해당 여행의 정산 정보를 조회할 권한이 없습니다.',
+      '귀하는 해당 여행의 생성자가 아닙니다.',
     );
   }
 

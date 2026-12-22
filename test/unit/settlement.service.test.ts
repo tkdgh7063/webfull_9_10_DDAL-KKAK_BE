@@ -24,12 +24,15 @@ vi.mock('../../src/repositories/users.repository.js', () => ({
   findByUserId: vi.fn(),
 }));
 
+const OWNER_ID = 'user-owner';
+
 type Participant = { id: string; paid: string[]; shares: string[] };
 
 // 참가자별 결제 금액(paid)과 분담 몫(shares)으로 가짜 여행을 만든다
 function mockTrip(participants: Participant[]) {
   vi.mocked(settlementRepository.getSettlementData).mockResolvedValue({
     id: 'trip-1',
+    ownerUserId: OWNER_ID,
     participants: participants.map(p => ({
       id: p.id,
       name: p.id,
@@ -61,9 +64,22 @@ describe('calculateSettlement', () => {
       null as never,
     );
 
-    await expect(calculateSettlement('missing')).rejects.toMatchObject({
+    await expect(
+      calculateSettlement('missing', OWNER_ID),
+    ).rejects.toMatchObject({
       code: 'TRIP_NOT_FOUND',
     });
+  });
+
+  it('여행 생성자가 아니면 정산 내역 대신 403 FORBIDDEN_ACCESS', async () => {
+    mockTrip([
+      { id: 'A', paid: ['30000'], shares: ['15000'] },
+      { id: 'B', paid: [], shares: ['15000'] },
+    ]);
+
+    await expect(
+      calculateSettlement('trip-1', 'user-other'),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN_ACCESS' });
   });
 
   it('한 명이 전부 내고 셋이 똑같이 나누면 나머지 둘이 그 사람에게 송금한다', async () => {
@@ -73,7 +89,7 @@ describe('calculateSettlement', () => {
       { id: 'C', paid: [], shares: ['10000'] },
     ]);
 
-    const result = await calculateSettlement('trip-1');
+    const result = await calculateSettlement('trip-1', OWNER_ID);
 
     expect(result.totalAmountKrw).toBe(30000);
     expect(result.settlementSummary.map(s => s.netAmount)).toEqual([
@@ -93,7 +109,7 @@ describe('calculateSettlement', () => {
       { id: 'B', paid: ['15000'], shares: ['15000'] },
     ]);
 
-    const result = await calculateSettlement('trip-1');
+    const result = await calculateSettlement('trip-1', OWNER_ID);
 
     expect(result.remittances).toEqual([]);
   });
@@ -107,7 +123,7 @@ describe('calculateSettlement', () => {
       { id: 'D', paid: [], shares: ['30000', '20000', '10000'] },
     ]);
 
-    const result = await calculateSettlement('trip-1');
+    const result = await calculateSettlement('trip-1', OWNER_ID);
 
     expect(balanceAfter(result)).toEqual([0, 0, 0, 0]);
     expect(result.remittances.length).toBeLessThanOrEqual(4 - 1);
@@ -120,7 +136,7 @@ describe('calculateSettlement', () => {
       { id: 'C', paid: [], shares: ['33333.34'] },
     ]);
 
-    const result = await calculateSettlement('trip-1');
+    const result = await calculateSettlement('trip-1', OWNER_ID);
 
     expect(result.remittances.map(r => r.amount)).toEqual([33333.33, 33333.34]);
     expect(balanceAfter(result)).toEqual([0, 0, 0]);
@@ -139,7 +155,7 @@ describe('calculateSettlement', () => {
       { id: 'D', paid: [], shares: ['60000'] },
     ]);
 
-    const result = await calculateSettlement('trip-1');
+    const result = await calculateSettlement('trip-1', OWNER_ID);
 
     expect(
       result.remittances.map(r => [r.sender.id, r.receiver.id, r.amount]),
