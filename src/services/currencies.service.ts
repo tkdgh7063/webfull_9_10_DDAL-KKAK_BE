@@ -1,3 +1,4 @@
+import { Decimal } from '@prisma/client/runtime/client';
 import { StatusCodes } from 'http-status-codes';
 
 import * as exchangeApiService from '../api/exchangeApi.js';
@@ -6,6 +7,17 @@ import { AppError } from '../errors/app-error.js';
 import * as exchangeRateRepository from '../repositories/currencies.repository.js';
 
 const PROVIDER_NAME = 'ExchangeRate-API';
+
+/*
+ * 저장된 환율을 응답 방향으로 뒤집는다.
+ *
+ * 제공처는 "1 기준 통화 = n 대상 통화"(1 KRW = 0.00075 USD)로 주고, DB 에도 그대로 저장한다.
+ * API 명세와 지출의 fxRateTripToKrw 는 "1 대상 통화 = n 기준 통화"(1 USD = 1,333.33 KRW)라서,
+ * 그대로 응답하면 화면이 금액에 곱했을 때 100달러가 0원이 된다.
+ * 소수 자릿수는 이 값이 저장되는 fxRateTripToKrw Decimal(18, 6)에 맞춘다.
+ */
+const toBasePerQuote = (storedRate: Decimal): number =>
+  new Decimal(1).div(storedRate).toDecimalPlaces(6).toNumber();
 
 /*
  * 기준 통화별로 진행 중인 외부 환율 갱신 작업.
@@ -132,7 +144,7 @@ export const getExchangeRates = async (base: string, quoteCodes: string[]) => {
     rates: rates.map(r => ({
       id: r.id,
       quoteCode: r.quoteCode,
-      rate: Number(r.rate),
+      rate: toBasePerQuote(r.rate),
       provider: r.provider,
       expiresAt: r.expiresAt,
     })),
