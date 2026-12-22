@@ -12,6 +12,7 @@ export const getTripSettlement = async (
 ) => {
   try {
     const { tripId } = req.params;
+    const { sub: userId } = req.user;
 
     if (typeof tripId !== 'string') {
       throw new AppError(
@@ -21,7 +22,7 @@ export const getTripSettlement = async (
       );
     }
 
-    const result = await settlementService.calculateSettlement(tripId);
+    const result = await settlementService.calculateSettlement(tripId, userId);
 
     sendSuccess(
       res,
@@ -31,13 +32,15 @@ export const getTripSettlement = async (
     );
   } catch (err) {
     if (err instanceof AppError) {
-      next(err);
+      return next(err);
     }
 
-    throw new AppError(
-      StatusCodes.INTERNAL_SERVER_ERROR,
-      'SETTLEMENT_CALC_ERROR',
-      '정산 계산 중 오류가 발생했습니다.',
+    return next(
+      new AppError(
+        StatusCodes.INTERNAL_SERVER_ERROR,
+        'SETTLEMENT_CALC_ERROR',
+        '정산 계산 중 오류가 발생했습니다.',
+      ),
     );
   }
 };
